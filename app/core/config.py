@@ -15,7 +15,9 @@ class Settings(BaseSettings):
 
     DATABASE_URL: str
     APP_ENV: str = "development"
-    SECRET_KEY: str = "dev-secret-key-change-in-production"
+    # Required from the environment (never committed). Generate with:
+    #   python -c "import secrets; print(secrets.token_urlsafe(48))"
+    SECRET_KEY: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     MAX_UPLOAD_SIZE_MB: int = 5
 
