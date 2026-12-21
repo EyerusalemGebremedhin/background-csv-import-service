@@ -1,0 +1,42 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Python
+*.egg-info/
+*.egg
+dist/
+build/
+.eggs/
+.cache/
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Environment files (keep .env.example only)
+.env
+
+# Local database/runtime files
+pgdata/
+pglog/
+pgrun/
+*.db
+*.sqlite
+*.sqlite3
+
+# OS
+Thumbs.db
