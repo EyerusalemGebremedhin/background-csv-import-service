@@ -4,7 +4,15 @@ A `.env` file is loaded automatically by python-dotenv when present.
 Never store real credentials in version control; see `.env.example`.
 """
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings
+
+
+def normalize_database_url(url: str) -> str:
+    """Render provides postgres:// URLs; SQLAlchemy needs postgresql://."""
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://") :]
+    return url
 
 
 class Settings(BaseSettings):
@@ -20,11 +28,15 @@ class Settings(BaseSettings):
     SECRET_KEY: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     MAX_UPLOAD_SIZE_MB: int = 5
-    # Background worker tuning.
     WORKER_POLL_INTERVAL_SECONDS: float = 1.0
     WORKER_BATCH_SIZE: int = 100
     WORKER_LEASE_SECONDS: int = 30
     WORKER_RETRY_BASE_SECONDS: int = 2
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _normalize_database_url(cls, v: str) -> str:
+        return normalize_database_url(v)
 
     class Config:
         env_file = ".env"

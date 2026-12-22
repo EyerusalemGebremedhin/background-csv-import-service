@@ -24,8 +24,14 @@ if config.config_file_name is not None:
 # Override the SQLAlchemy URL from the environment so Alembic uses the same
 # database as the application.
 database_url = os.getenv("DATABASE_URL")
-if database_url:
-    config.set_main_option("sqlalchemy.url", database_url)
+if not database_url:
+    raise RuntimeError(
+        "DATABASE_URL is required to run Alembic migrations. "
+        "Set it in the environment or in .env (see .env.example)."
+    )
+if database_url.startswith("postgres://"):
+    database_url = "postgresql://" + database_url[len("postgres://") :]
+config.set_main_option("sqlalchemy.url", database_url)
 
 from app.database import Base  # noqa: E402
 from app import models  # noqa: E402  (registers all models on the metadata)

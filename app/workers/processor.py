@@ -38,7 +38,6 @@ from app.models.import_row import ImportRow
 ROW_SUCCESS = "success"
 ROW_FAILED = "failed"
 
-# Row-level validation error codes.
 EXTERNAL_ID_REQUIRED = "EXTERNAL_ID_REQUIRED"
 NAME_REQUIRED = "NAME_REQUIRED"
 EMAIL_REQUIRED = "EMAIL_REQUIRED"
@@ -86,7 +85,7 @@ def _parse_rows(text: str) -> list[tuple[int, str, str, str, str]]:
     rows: list[tuple[int, str, str, str, str]] = []
     row_number = 0
     for raw in reader:
-        if len(raw) == 0:  # blank line
+        if len(raw) == 0:
             continue
         row_number += 1
         rows.append(

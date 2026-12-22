@@ -74,7 +74,6 @@ def main() -> int:
                 flush=True,
             )
         except processor.LeaseLostError as exc:
-            # Another worker owns the job now; leave it to them.
             db.rollback()
             print(f"[worker {worker_id}] lease lost on job {job_id}: {exc}", flush=True)
         except Exception as exc:

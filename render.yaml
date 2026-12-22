@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: csv-import-api
+    runtime: python
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ACCESS_TOKEN_EXPIRE_MINUTES
+        value: "30"
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "5"
+      # DATABASE_URL is intentionally not defined here: the Render PostgreSQL
+      # database already exists (background-csv-import-db) and is linked in the
+      # dashboard so this Blueprint does not create a duplicate. Set DATABASE_URL
+      # to that database's Internal URL in the web service's Environment tab.

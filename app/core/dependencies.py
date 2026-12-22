@@ -61,7 +61,6 @@ def get_current_user(
     return user
 
 
-# Convenience alias for protected endpoints: current_user: CurrentUser
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 __all__ = ["CurrentUser", "DbSession", "get_current_user", "get_db"]
