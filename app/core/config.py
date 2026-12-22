@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     SECRET_KEY: str
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     MAX_UPLOAD_SIZE_MB: int = 5
+    # Background worker tuning.
+    WORKER_POLL_INTERVAL_SECONDS: float = 1.0
+    WORKER_BATCH_SIZE: int = 100
 
     class Config:
         env_file = ".env"
