@@ -351,3 +351,25 @@ def test_service_concurrent_creates_single_job(client):
     assert len({results[0][0], results[1][0]}) == 1
     assert _count_jobs() == 1
     assert any(results[i][1] is True for i in (0, 1))
+
+
+# --- Additional CSV validation (Phase 8) -------------------------------------
+
+
+def test_upload_duplicate_headers(client):
+    email = "dupheaders@example.com"
+    _register(client, email)
+    token = _token(client, email)
+    # The header contains 'email' twice -> ambiguous, reject structurally.
+    content = b"external_id,name,email,email\n1,Alice,alice@example.com,extra\n"
+    assert _upload(client, token, content, key="k-duph").status_code == 422
+
+
+def test_upload_oversized_at_default_limit(client, monkeypatch):
+    email = "boundary@example.com"
+    _register(client, email)
+    token = _token(client, email)
+    # Default limit is 5 MB; a file just over it must return 413.
+    big = b"external_id,name,email\n" + b"1,Alice,alice@example.com\n" * 1000
+    big = big + b"x" * (6 * 1024 * 1024)
+    assert _upload(client, token, big, key="k-boundary").status_code == 413

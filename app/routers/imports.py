@@ -186,14 +186,20 @@ def get_import(job_id: int, current_user: CurrentUser, db: DbSession):
 
 
 @router.get("/{job_id}/errors", response_model=ImportRowErrors)
-def get_import_errors(job_id: int, current_user: CurrentUser, db: DbSession):
+def get_import_errors(
+    job_id: int,
+    current_user: CurrentUser,
+    db: DbSession,
+    limit: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
+):
     """Retrieve row-level validation errors for one of the user's jobs."""
     job = _owned_job_or_404(db, job_id, current_user.id)
-    rows = db.scalars(
-        select(ImportRow)
-        .where(ImportRow.job_id == job_id, ImportRow.status == ROW_FAILED)
-        .order_by(ImportRow.row_number)
-    ).all()
+    base = select(ImportRow).where(
+        ImportRow.job_id == job_id, ImportRow.status == ROW_FAILED
+    )
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.scalars(base.order_by(ImportRow.row_number).limit(limit).offset(offset)).all()
     items = [
         ImportRowError(
             row_number=row.row_number,
@@ -205,7 +211,13 @@ def get_import_errors(job_id: int, current_user: CurrentUser, db: DbSession):
         )
         for row in rows
     ]
-    return ImportRowErrors(job_id=job.id, total_errors=len(items), items=items)
+    return ImportRowErrors(
+        job_id=job.id,
+        total_errors=total,
+        limit=limit,
+        offset=offset,
+        items=items,
+    )
 
 
 @router.post(

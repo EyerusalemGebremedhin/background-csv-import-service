@@ -68,6 +68,8 @@ class ImportRowError(BaseModel):
 class ImportRowErrors(BaseModel):
     job_id: int
     total_errors: int
+    limit: int
+    offset: int
     items: list[ImportRowError]
 
 

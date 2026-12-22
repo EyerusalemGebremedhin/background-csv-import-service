@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.database import SessionLocal
 from app.models.customer import Customer
@@ -399,3 +399,93 @@ def test_regression_upload_still_202_and_processed(client):
     _claim_and_process_one()
     res = client.get(f"/api/v1/imports/{job_id}", headers=_auth(token))
     assert res.json()["status"] == "completed"
+
+
+# --- Phase 8 additions ----------------------------------------------------
+
+
+def _set_job(job_id: int, **columns):
+    db = SessionLocal()
+    try:
+        db.execute(update(ImportJob).where(ImportJob.id == job_id).values(**columns))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_customer_isolation_same_external_id_across_users(client):
+    """Two users importing the SAME external_id get separate customers."""
+    token_a, owner_a = _register_user(client, f"iso-a-{uuid.uuid4()}@example.com")
+    token_b, owner_b = _register_user(client, f"iso-b-{uuid.uuid4()}@example.com")
+
+    csv_text = _csv(1, 0)  # external_id "1" for both
+    job_a = _create_job(owner_a, csv_text, 1)
+    job_b = _create_job(owner_b, csv_text, 1)
+    _claim_and_process_one()  # completes job_a
+    _claim_and_process_one()  # completes job_b
+
+    # One customer per owner, both with external_id "1".
+    assert _count(Customer, owner_id=owner_a, external_id="1") == 1
+    assert _count(Customer, owner_id=owner_b, external_id="1") == 1
+    assert _count(Customer, owner_id=owner_a) == 1
+    assert _count(Customer, owner_id=owner_b) == 1
+    assert _count(Customer) == 2  # no cross-contamination
+
+    # A's list shows only A's customer; B's only B's.
+    res = client.get("/api/v1/customers", headers=_auth(token_a))
+    assert res.json()["total"] == 1
+    assert res.json()["items"][0]["owner_id"] == owner_a
+    res = client.get("/api/v1/customers", headers=_auth(token_b))
+    assert res.json()["total"] == 1
+    assert res.json()["items"][0]["owner_id"] == owner_b
+
+
+def test_retry_rejected_while_processing(client):
+    email = f"retry-proc-{uuid.uuid4()}@example.com"
+    token, owner_id = _register_user(client, email)
+
+    job_id = _create_job(owner_id, _csv(1, 0), 1)
+    # Force the job into 'processing' (e.g. a worker is mid-job).
+    _set_job(
+        job_id,
+        status="processing",
+        worker_id="worker-x",
+        lease_expires_at=datetime.now(timezone.utc) + timedelta(seconds=30),
+    )
+    res = client.post(f"/api/v1/imports/{job_id}/retry", headers=_auth(token))
+    assert res.status_code == 409, res.text
+    # Still processing, not requeued.
+    assert _count(ImportJob, id=job_id, status="processing") == 1
+
+
+def test_errors_pagination(client):
+    email = f"err-pag-{uuid.uuid4()}@example.com"
+    token, owner_id = _register_user(client, email)
+
+    # 5 invalid rows + 2 valid rows.
+    job_id = _create_job(owner_id, _csv(2, 5), 7)
+    _claim_and_process_one()
+
+    res = client.get(
+        f"/api/v1/imports/{job_id}/errors", headers=_auth(token),
+        params={"limit": 2, "offset": 0},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["total_errors"] == 5
+    assert len(body["items"]) == 2
+    assert body["limit"] == 2 and body["offset"] == 0
+
+    res = client.get(
+        f"/api/v1/imports/{job_id}/errors", headers=_auth(token),
+        params={"limit": 2, "offset": 4},
+    )
+    body = res.json()
+    assert len(body["items"]) == 1
+    assert body["items"][0]["row_number"] == 7  # last invalid row
+
+    # Invalid pagination.
+    assert client.get(
+        f"/api/v1/imports/{job_id}/errors", headers=_auth(token),
+        params={"limit": 0},
+    ).status_code == 422

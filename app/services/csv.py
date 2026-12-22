@@ -46,6 +46,16 @@ def parse_csv(content: bytes) -> ParsedCsv:
         raise CsvValidationError("CSV file is empty")
 
     header = [cell.strip().lower() for cell in rows[0]]
+    seen = set()
+    dupes = []
+    for col in header:
+        if col in seen:
+            dupes.append(col)
+        seen.add(col)
+    if dupes:
+        raise CsvValidationError(
+            "Duplicate column(s) in CSV header: " + ", ".join(sorted(set(dupes)))
+        )
     missing = [col for col in REQUIRED_COLUMNS if col not in header]
     if missing:
         raise CsvValidationError("Missing required column(s): " + ", ".join(missing))

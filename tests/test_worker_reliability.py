@@ -462,3 +462,52 @@ def test_graceful_stop_hands_job_back():
     assert job.successful_rows == 3
     assert _count(Customer, owner_id=owner_id) == 3
     assert _count(ImportRow, job_id=job_id) == 3
+
+
+def _claim_only(job_id: int, worker_id: str):
+    """Claim a job (sets processing + lease) but process zero batches; used to
+    simulate a worker that claims then dies before committing any rows."""
+    db = SessionLocal()
+    try:
+        job = processor.claim_next_job(db, worker_id)
+        assert job is not None and job.id == job_id
+    finally:
+        db.close()
+
+
+def test_crash_before_processing_resumes_cleanly():
+    """Worker claims a job and dies before processing a single batch (lease
+    left live). Another worker reclaims the expired lease and completes the job
+    with correct counts and zero duplicates / zero lost rows."""
+    owner_id = _create_user(f"precrash-{uuid.uuid4()}@example.com")
+    valid, invalid = 10, 5
+    total = valid + invalid
+    job_id = _create_job(
+        owner_id, _csv(valid, invalid), total, max_attempts=3
+    )
+    batch_size = 5
+
+    # Worker A claims only (no batches processed), then "crashes".
+    _claim_only(job_id, "worker-a")
+    job = _get_job(job_id)
+    assert job.status == "processing"
+    assert job.attempt_count == 1
+    assert job.lease_expires_at is not None
+    # Zero rows committed before the crash.
+    assert _count(ImportRow, job_id=job_id) == 0
+    assert _count(Customer, owner_id=owner_id) == 0
+
+    # Lease expires (worker died).
+    _expire_lease(job_id)
+
+    # Worker B reclaims and completes.
+    assert _claim_and_process("worker-b", batch_size=batch_size) == job_id
+
+    job = _get_job(job_id)
+    assert job.status == "completed"
+    assert job.attempt_count == 2  # reclaimed
+    assert job.processed_rows == total
+    assert job.successful_rows == valid
+    assert job.failed_rows == invalid
+    assert _count(ImportRow, job_id=job_id) == total
+    assert _count(Customer, owner_id=owner_id) == valid
