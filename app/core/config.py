@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     # Background worker tuning.
     WORKER_POLL_INTERVAL_SECONDS: float = 1.0
     WORKER_BATCH_SIZE: int = 100
+    WORKER_LEASE_SECONDS: int = 30
+    WORKER_RETRY_BASE_SECONDS: int = 2
 
     class Config:
         env_file = ".env"
