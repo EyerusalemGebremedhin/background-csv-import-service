@@ -3,10 +3,10 @@
 A reliable background CSV import service built with **FastAPI**, **PostgreSQL**,
 **SQLAlchemy 2.x**, and **Python**. It is designed around a durable job model so
 large CSV uploads can be processed by a background worker without blocking the
-API request (the worker and upload endpoints are added in later phases).
+API request (the worker itself is added in a later phase and runs separately).
 
-This repository currently implements the **database layer (Phase 2)** and the
-**authentication system (Phase 3)**.
+This repository implements the **database layer (Phase 2)**, the **authentication
+system (Phase 3)**, and **CSV upload with idempotency (Phase 4)**.
 
 ## Tech stack
 
@@ -32,6 +32,20 @@ This repository currently implements the **database layer (Phase 2)** and the
 - `POST /api/v1/auth/login` — verify credentials, return a signed JWT.
 - `GET /api/v1/auth/me` — return the current user's safe profile (Bearer token).
 
+### Phase 4 — CSV upload and idempotency
+- `POST /api/v1/imports` — authenticated multipart upload returning `202 Accepted`.
+- Validates CSV **structure** only: required columns `external_id`, `name`, `email`
+  (optional `phone`), non-empty, valid UTF-8, consistent field counts, at least one
+  data row. Per-row *value* errors are deferred to the worker (Phase 5), not rejected here.
+- Enforces a 5 MB maximum (`413`) and stores the SHA-256 of the raw bytes.
+- Stores the CSV durably in `import_jobs.source_content` and creates a `pending` job.
+  No customer processing happens in the request; the separate worker handles that later.
+- Idempotency via `Idempotency-Key` and `UNIQUE(owner_id, idempotency_key)`:
+  same user + key + file returns the existing job (`reused: true`), same user + key +
+  different file returns `409`, and concurrent duplicates are resolved by the unique
+  constraint plus transaction recovery (not a lookup alone).
+- Ownership is derived exclusively from the authenticated user.
+
 ## Configuration
 
 Copy `.env.example` to `.env` and fill in real values. `.env` is gitignored.
@@ -46,7 +60,7 @@ Optional (with defaults):
 
 - `ACCESS_TOKEN_EXPIRE_MINUTES` (default 30)
 - `APP_ENV` (default development)
-- `MAX_UPLOAD_SIZE_MB` (default 5, used by the later upload phase)
+- `MAX_UPLOAD_SIZE_MB` (default 5, enforced by the upload endpoint)
 
 `SECRET_KEY` has **no default** and must be provided via the environment; a
 weak committed default is intentionally not supported.
@@ -103,6 +117,30 @@ Interactive docs: http://127.0.0.1:8000/docs
 - `401 Unauthorized` if the token is missing, malformed, has an invalid
   signature, is expired, or refers to a nonexistent/inactive user.
 
+### Import a CSV
+
+`POST /api/v1/imports` with headers `Authorization: Bearer <token>` and
+`Idempotency-Key: <key>`, and `multipart/form-data` with a `file` part.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/imports \
+  -H "Authorization: Bearer <token>" \
+  -H "Idempotency-Key: order-batch-1" \
+  -F "file=@customers.csv"
+```
+
+- `202 Accepted` returns the job (`id`, `status` = `pending`, `total_rows`,
+  `content_sha256`, `idempotency_key`, `reused`). The CSV is stored and the job
+  is queued; no customer rows are processed in this request.
+- `401 Unauthorized` if missing/invalid token; `422` if the `Idempotency-Key`
+  header is missing or the CSV is structurally invalid (missing required columns,
+  ragged rows, empty); `413` if the file exceeds 5 MB.
+- `409 Conflict` if the same user reuses the key with a **different** file.
+- Re-sending the same user + key + same file returns the existing job with
+  `reused: true` and creates no new job.
+
+CSV must contain the columns `external_id`, `name`, `email`; `phone` is optional.
+
 ## Authentication flow (simple)
 
 1. **Register**: the password is hashed with Argon2id and only the hash is
@@ -115,6 +153,17 @@ Interactive docs: http://127.0.0.1:8000/docs
    database and checks it is active. Identity always comes from the verified
    token — never from a client-supplied id.
 
+## Idempotency and concurrency design (simple)
+
+- The database constraint `UNIQUE(owner_id, idempotency_key)` is the source of
+  truth. An upload first looks up the key as a fast path, but correctness under
+  simultaneous requests comes from the unique constraint: if two requests insert
+  at once, the loser gets an integrity error, rolls back, re-reads the existing
+  job, and returns it (same file) or a 409 (different file).
+- The upload request only validates structure and persists the raw CSV plus a
+  `pending` job. It does not touch customer records — processing is deferred to
+  the background worker, which runs as a separate process.
+
 ## Security notes
 
 - Passwords: Argon2id hashing; verified with constant-time comparison inside
@@ -125,8 +174,8 @@ Interactive docs: http://127.0.0.1:8000/docs
 - Secrets: `SECRET_KEY` and `DATABASE_URL` come from the environment and are
   never committed or returned in responses.
 - Errors: responses never include password hashes, secrets, or stack traces.
-- Login/registration never accept an `owner_id` from the client; ownership is
-  derived from the authenticated user.
+- Login/registration/import never accept an `owner_id` from the client; ownership
+  is derived from the authenticated user.
 
 ## Tests
 
@@ -138,12 +187,15 @@ The suite uses a dedicated test database (`csv_import_service_test`) and cleans
 the schema between tests. Current coverage includes: successful registration,
 duplicate email (including different casing), invalid email, weak password,
 successful login, incorrect password, unknown email, `/auth/me` success and all
-failure modes (missing/invalid/expired token, inactive user, nonexistent user).
+failure modes (missing/invalid/expired token, inactive user, nonexistent user),
+plus upload tests for valid/empty/malformed/missing-column/oversized CSVs,
+missing auth, repeated keys, conflicting keys, user isolation, and concurrent
+duplicate requests (HTTP and at the service/transaction level).
 
 ## Not yet implemented
 
-- CSV upload endpoint and idempotency handling.
-- Background worker (job claiming, processing, retries, lease recovery).
+- Background worker (job claiming, processing, retries, lease recovery) as a
+  separate process from the API.
 - Job listing/retry/error endpoints and full reliability behavior.
 
 These are planned for later phases and intentionally not part of this step.
