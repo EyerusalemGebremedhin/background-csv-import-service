@@ -1,23 +1,33 @@
-"""CSV upload endpoint (Phase 4).
+"""Import job endpoints: upload (Phase 4), list/detail/errors (Phase 7), retry.
 
-Validates the CSV structure, stores the raw file on a new pending job, and
-returns 202 immediately. No customer processing happens here; the background
-worker (a later phase) will process the job. Idempotency is enforced by the
-database unique constraint, not by a lookup alone, and ownership comes from
-the authenticated user.
+Ownership always comes from the authenticated token, never a client-supplied
+owner_id. Missing or other-owned jobs return 404 (no existence leak).
 """
 
-from fastapi import APIRouter, File, Header, HTTPException, UploadFile, status
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile, status
+from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.dependencies import CurrentUser, DbSession
-from app.schemas.import_job import ImportUploadResponse
+from app.models.import_job import ImportJob
+from app.models.import_row import ImportRow
+from app.schemas.import_job import (
+    ImportJobDetail,
+    ImportJobPage,
+    ImportRowError,
+    ImportRowErrors,
+    ImportUploadResponse,
+)
 from app.services import imports as imports_service
 from app.services.csv import CsvValidationError, parse_csv
+from app.workers.processor import ROW_FAILED
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
 CHUNK_SIZE = 64 * 1024
+MAX_PAGE_SIZE = 100
 
 
 def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
@@ -37,6 +47,43 @@ def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
             )
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _job_detail(job: ImportJob) -> ImportJobDetail:
+    return ImportJobDetail(
+        id=job.id,
+        owner_id=job.owner_id,
+        status=job.status,
+        original_filename=job.original_filename,
+        content_sha256=job.content_sha256,
+        idempotency_key=job.idempotency_key,
+        total_rows=job.total_rows,
+        processed_rows=job.processed_rows,
+        successful_rows=job.successful_rows,
+        failed_rows=job.failed_rows,
+        attempt_count=job.attempt_count,
+        max_attempts=job.max_attempts,
+        last_error=job.last_error,
+        created_at=job.created_at,
+        started_at=job.started_at,
+        completed_at=job.completed_at,
+        available_at=job.available_at,
+        lease_expires_at=job.lease_expires_at,
+    )
+
+
+def _owned_job_or_404(db, job_id: int, user_id: int) -> ImportJob:
+    job = db.scalar(
+        select(ImportJob).where(
+            ImportJob.id == job_id, ImportJob.owner_id == user_id
+        )
+    )
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Import job not found",
+        )
+    return job
 
 
 @router.post(
@@ -105,6 +152,96 @@ def create_import(
         created_at=job.created_at,
         reused=reused,
     )
+
+
+@router.get("", response_model=ImportJobPage)
+def list_imports(
+    current_user: CurrentUser,
+    db: DbSession,
+    limit: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
+    offset: int = Query(0, ge=0),
+):
+    """List the authenticated user's import jobs, newest first, paginated."""
+    owner_filter = ImportJob.owner_id == current_user.id
+    total = db.scalar(select(func.count()).select_from(ImportJob).where(owner_filter)) or 0
+    items = db.scalars(
+        select(ImportJob)
+        .where(owner_filter)
+        .order_by(ImportJob.created_at.desc(), ImportJob.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return ImportJobPage(
+        items=[_job_detail(job) for job in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{job_id}", response_model=ImportJobDetail)
+def get_import(job_id: int, current_user: CurrentUser, db: DbSession):
+    """Retrieve one job's status and progress. 404 if missing or not owned."""
+    return _job_detail(_owned_job_or_404(db, job_id, current_user.id))
+
+
+@router.get("/{job_id}/errors", response_model=ImportRowErrors)
+def get_import_errors(job_id: int, current_user: CurrentUser, db: DbSession):
+    """Retrieve row-level validation errors for one of the user's jobs."""
+    job = _owned_job_or_404(db, job_id, current_user.id)
+    rows = db.scalars(
+        select(ImportRow)
+        .where(ImportRow.job_id == job_id, ImportRow.status == ROW_FAILED)
+        .order_by(ImportRow.row_number)
+    ).all()
+    items = [
+        ImportRowError(
+            row_number=row.row_number,
+            external_id=row.external_id,
+            status=row.status,
+            error_code=row.error_code,
+            error_message=row.error_message,
+            raw_data=row.raw_data,
+        )
+        for row in rows
+    ]
+    return ImportRowErrors(job_id=job.id, total_errors=len(items), items=items)
+
+
+@router.post(
+    "/{job_id}/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=ImportJobDetail,
+)
+def retry_import(job_id: int, current_user: CurrentUser, db: DbSession):
+    """Requeue a failed job for processing.
+
+    Only jobs in the terminal 'failed' state are eligible. This is an explicit
+    operator action that starts a fresh attempt cycle (attempt_count resets to
+    0); the worker still enforces max_attempts automatically within that cycle
+    and cannot loop forever on its own. Re-processing is idempotent, so retry
+    never duplicates customers or rows.
+    """
+    job = _owned_job_or_404(db, job_id, current_user.id)
+    if job.status != "failed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Only failed jobs can be retried; "
+                f"this job is '{job.status}'"
+            ),
+        )
+
+    job.status = "pending"
+    job.available_at = datetime.now(timezone.utc)
+    job.lease_expires_at = None
+    job.worker_id = None
+    job.attempt_count = 0
+    job.last_error = None
+    job.completed_at = None
+    db.commit()
+    db.refresh(job)
+    return _job_detail(job)
 
 
 __all__ = ["router"]

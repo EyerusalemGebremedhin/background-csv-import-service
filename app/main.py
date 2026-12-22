@@ -2,7 +2,7 @@
 
 from fastapi import FastAPI
 
-from app.routers import auth, imports
+from app.routers import auth, customers, imports
 
 app = FastAPI(
     title="Background CSV Import Service",
@@ -22,6 +22,7 @@ def health():
 
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(imports.router, prefix="/api/v1")
+app.include_router(customers.router, prefix="/api/v1")
 
 
 __all__ = ["app"]
