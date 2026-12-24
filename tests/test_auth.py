@@ -350,6 +350,12 @@ def test_rate_limit_config_rejects_invalid_values():
         Settings(**base, RATE_LIMIT_MAX_KEYS=0)
 
 
+def test_global_limiter_uses_rate_limit_max_keys():
+    import app.core.rate_limit as rl
+
+    assert rl.limiter._max_keys == settings.RATE_LIMIT_MAX_KEYS
+
+
 __all__ = [
     "OTHER_EMAIL",
     "VALID_EMAIL",

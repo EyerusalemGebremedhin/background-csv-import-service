@@ -108,14 +108,14 @@ class SlidingWindowLimiter:
                 del self._hits[victim]
 
 
-limiter = SlidingWindowLimiter()
+limiter = SlidingWindowLimiter(max_keys=settings.RATE_LIMIT_MAX_KEYS)
 
 
 def _client_identifier(request: Request) -> str:
     """Return the client address used for rate limiting.
 
     Behind a trusted reverse proxy, X-Forwarded-For is inspected only when
-    the immediate peer is listed in AUTH_RATE_LIMIT_TRUSTED_PROXIES, and the
+    the immediate peer is listed in RATE_LIMIT_TRUSTED_PROXIES, and the
     first untrusted hop from the right is used as the client. Otherwise the
     immediate peer is used, so clients cannot spoof their address.
     """
