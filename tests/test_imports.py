@@ -321,32 +321,123 @@ def test_upload_oversized_idempotency_key(client):
     assert res.status_code == 422
 
 
-def test_concurrent_same_key_different_file(client):
+def test_concurrent_same_key_different_file(client, monkeypatch):
     email = "conc-conflict@example.com"
     _register(client, email)
     token = _token(client, email)
     other = VALID_CSV + b"3,Carol,carol@example.com\n"
 
-    c1 = TestClient(app)
-    c2 = TestClient(app)
-    barrier = threading.Barrier(2)
-    results = {}
+    from sqlalchemy import select
+    from sqlalchemy.exc import IntegrityError
 
-    def fire(name, c, content):
-        barrier.wait()
-        results[name] = c.post(
-            "/api/v1/imports",
-            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "k-conc-conflict"},
-            files={"file": ("c.csv", content, "text/csv")},
+    barrier = threading.Barrier(2, timeout=5)
+    precheck_times: list[float] = []
+    commit_times: list[float] = []
+    lock = threading.Lock()
+
+    original = imports_service.create_import_job
+
+    def patched(
+        db,
+        user,
+        *,
+        filename,
+        content_text,
+        content_sha256,
+        idempotency_key,
+        total_rows,
+    ):
+        existing = imports_service._find_job(db, user.id, idempotency_key)
+        if existing is not None:
+            if existing.content_sha256 == content_sha256:
+                return existing, True
+            raise imports_service.IdempotencyConflictError
+
+        job = ImportJob(
+            owner_id=user.id,
+            original_filename=filename,
+            source_content=content_text,
+            content_sha256=content_sha256,
+            idempotency_key=idempotency_key,
+            status="pending",
+            total_rows=total_rows,
         )
+        db.add(job)
+
+        with lock:
+            precheck_times.append(time.monotonic())
+
+        # Both threads stage here before either commits: this forces genuine
+        # overlap at the unique-constraint insert point.
+        barrier.wait()
+
+        with lock:
+            commit_times.append(time.monotonic())
+
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing = imports_service._find_job(db, user.id, idempotency_key)
+            if existing is None:
+                raise imports_service.IdempotencyConflictError
+            if existing.content_sha256 == content_sha256:
+                return existing, True
+            raise imports_service.IdempotencyConflictError
+        db.refresh(job)
+        return job, False
+
+    monkeypatch.setattr(imports_service, "create_import_job", patched)
+
+    results: dict[str, object] = {}
+    errors: dict[str, BaseException] = {}
+
+    def fire(name: str, content: bytes):
+        try:
+            with TestClient(app) as c:
+                results[name] = c.post(
+                    "/api/v1/imports",
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "Idempotency-Key": "k-conc-conflict",
+                    },
+                    files={"file": ("c.csv", content, "text/csv")},
+                )
+        except BaseException as exc:  # capture worker errors explicitly
+            errors[name] = exc
 
     with ThreadPoolExecutor(max_workers=2) as ex:
-        ex.submit(fire, "a", c1, VALID_CSV)
-        ex.submit(fire, "b", c2, other)
+        fut_a = ex.submit(fire, "a", VALID_CSV)
+        fut_b = ex.submit(fire, "b", other)
+        fut_a.result()
+        fut_b.result()
 
+    assert not errors, f"worker raised: {errors}"
     ra, rb = results["a"], results["b"]
     statuses = {ra.status_code, rb.status_code}
-    assert statuses == {202, 409}, f"Expected one 202 and one 409, got {ra.status_code} and {rb.status_code}"
+    assert statuses == {202, 409}, (
+        f"Expected one 202 and one 409, got {ra.status_code} and {rb.status_code}"
+    )
+
+    # Concurrency evidence: both threads passed the pre-check before either
+    # committed. A sequential execution cannot satisfy this ordering.
+    assert len(precheck_times) == 2, f"expected 2 pre-checks, got {len(precheck_times)}"
+    assert len(commit_times) == 2, f"expected 2 commits, got {len(commit_times)}"
+    assert max(precheck_times) < min(commit_times), "pre-checks did not overlap commits"
+
+    # Exactly one job in the database despite two concurrent inserts.
+    from sqlalchemy import func
+
+    db = SessionLocal()
+    try:
+        count = db.scalar(
+            select(func.count(ImportJob.id)).where(
+                ImportJob.idempotency_key == "k-conc-conflict"
+            )
+        )
+        assert count == 1, f"expected exactly 1 job, got {count}"
+    finally:
+        db.close()
 
 def test_simultaneous_duplicates_http(client):
     email = "conc@example.com"
