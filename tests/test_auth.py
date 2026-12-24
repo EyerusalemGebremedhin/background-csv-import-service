@@ -4,6 +4,8 @@ Covers registration, login, the current-user endpoint, and all failure
 modes required for Phase 3.
 """
 
+import time
+
 from jose import jwt
 
 from app.core.config import settings
@@ -196,6 +198,53 @@ def test_login_inactive_user(client):
     finally:
         db.close()
     assert _login(client).status_code == 401
+
+
+# --- Rate limiting -----------------------------------------------------------
+
+
+def test_register_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 3)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    for i in range(3):
+        assert _register(client, email=f"user{i}@example.com").status_code == 201
+    res = _register(client, email="too-many@example.com")
+    assert res.status_code == 429
+    assert "Retry-After" in res.headers
+
+
+def test_login_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 3)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    assert _register(client).status_code == 201
+    for _ in range(3):
+        assert _login(client).status_code == 200
+    res = _login(client)
+    assert res.status_code == 429
+    assert "Retry-After" in res.headers
+
+
+def test_rate_limit_recovers_after_window(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 1.0)
+    assert _register(client).status_code == 201
+    assert _login(client).status_code == 200
+    # Exhaust the limit for login.
+    assert _login(client).status_code == 200
+    assert _login(client).status_code == 429
+    # Wait out the window; the next request should succeed again.
+    time.sleep(1.1)
+    assert _login(client).status_code == 200
+
+
+def test_rate_limit_separate_endpoints(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    assert _register(client, email="rl1@example.com", password=VALID_PASSWORD).status_code == 201
+    assert _register(client, email="rl2@example.com", password=VALID_PASSWORD).status_code == 201
+    assert _register(client, email="rl3@example.com").status_code == 429
+    # Login has its own counter and is not blocked by the registration limit.
+    assert _login(client, email="rl1@example.com", password=VALID_PASSWORD).status_code == 200
 
 
 __all__ = [

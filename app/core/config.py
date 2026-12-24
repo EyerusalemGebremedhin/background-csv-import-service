@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     WORKER_BATCH_SIZE: int = 100
     WORKER_LEASE_SECONDS: int = 30
     WORKER_RETRY_BASE_SECONDS: int = 2
+    AUTH_RATE_LIMIT_MAX_REQUESTS: int = 5
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: float = 60.0
 
     @field_validator("DATABASE_URL")
     @classmethod
