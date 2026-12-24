@@ -291,7 +291,62 @@ def test_header_still_works_without_conflict(client):
     assert _count_jobs() == 1
 
 
-# --- Concurrent duplicates ----------------------------------------------------
+# --- Idempotency edge cases ---------------------------------------------------
+
+
+def test_upload_empty_idempotency_key(client):
+    email = "emptykey@example.com"
+    _register(client, email)
+    token = _token(client, email)
+    res = client.post(
+        "/api/v1/imports",
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": ""},
+        files={"file": ("c.csv", VALID_CSV, "text/csv")},
+    )
+    assert res.status_code == 422
+
+
+def test_upload_oversized_idempotency_key(client):
+    email = "bigkey@example.com"
+    _register(client, email)
+    token = _token(client, email)
+    res = client.post(
+        "/api/v1/imports",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Idempotency-Key": "k" * 256,
+        },
+        files={"file": ("c.csv", VALID_CSV, "text/csv")},
+    )
+    assert res.status_code == 422
+
+
+def test_concurrent_same_key_different_file(client):
+    email = "conc-conflict@example.com"
+    _register(client, email)
+    token = _token(client, email)
+    other = VALID_CSV + b"3,Carol,carol@example.com\n"
+
+    c1 = TestClient(app)
+    c2 = TestClient(app)
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def fire(name, c, content):
+        barrier.wait()
+        results[name] = c.post(
+            "/api/v1/imports",
+            headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "k-conc-conflict"},
+            files={"file": ("c.csv", content, "text/csv")},
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        ex.submit(fire, "a", c1, VALID_CSV)
+        ex.submit(fire, "b", c2, other)
+
+    ra, rb = results["a"], results["b"]
+    statuses = {ra.status_code, rb.status_code}
+    assert statuses == {202, 409}, f"Expected one 202 and one 409, got {ra.status_code} and {rb.status_code}"
 
 def test_simultaneous_duplicates_http(client):
     email = "conc@example.com"
