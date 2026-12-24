@@ -47,7 +47,11 @@ def readiness(response: Response):
         return {"status": "not_ready", "database": "unreachable"}
     finally:
         if db is not None:
-            db.close()
+            try:
+                db.close()
+            except SQLAlchemyError:
+                # A close failure must not override the intended response.
+                pass
 
 
 app.include_router(auth.router, prefix="/api/v1")
