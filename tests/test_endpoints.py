@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import SessionLocal
 from app.models.customer import Customer
@@ -489,3 +490,112 @@ def test_errors_pagination(client):
         f"/api/v1/imports/{job_id}/errors", headers=_auth(token),
         params={"limit": 0},
     ).status_code == 422
+
+
+# --- Health / readiness -------------------------------------------------------
+
+
+def test_health_returns_ok(client):
+    """Liveness probe: returns 200 without checking the database."""
+    res = client.get("/health")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+
+
+def test_readiness_returns_ready_with_database(client):
+    res = client.get("/health/ready")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ready"
+    assert body["database"] == "connected"
+
+
+def test_readiness_returns_503_when_database_unreachable(client, monkeypatch):
+    """Simulates an actual PostgreSQL connection failure using OperationalError,
+    the exception SQLAlchemy raises when it cannot reach the database."""
+    from sqlalchemy.exc import OperationalError
+    from app import main as main_module
+
+    class FakeSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError("connection failed", None, None)
+
+        def close(self):
+            pass
+
+    def _fake_session_local():
+        return FakeSession()
+
+    monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
+    res = client.get("/health/ready")
+    assert res.status_code == 503
+    body = res.json()
+    assert body["status"] == "not_ready"
+    assert body["database"] == "unreachable"
+
+
+def test_readiness_close_failure_does_not_override_response(client, monkeypatch):
+    """A session.close() failure must not turn a valid 200 into an unhandled 500."""
+    from app import main as main_module
+
+    class FakeSession:
+        def execute(self, *args, **kwargs):
+            return None
+
+        def close(self):
+            raise SQLAlchemyError("close failed")
+
+    def _fake_session_local():
+        return FakeSession()
+
+    monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
+    res = client.get("/health/ready")
+    assert res.status_code == 200
+    assert res.json() == {"status": "ready", "database": "connected"}
+
+
+def test_readiness_close_failure_on_unreachable_db_returns_503(client, monkeypatch):
+    """Even when both execute() and close() fail, the endpoint returns 503."""
+    from sqlalchemy.exc import OperationalError
+    from app import main as main_module
+
+    class FakeSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError("connection failed", None, None)
+
+        def close(self):
+            raise SQLAlchemyError("close failed")
+
+    def _fake_session_local():
+        return FakeSession()
+
+    monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
+    res = client.get("/health/ready")
+    assert res.status_code == 503
+    body = res.json()
+    assert body["status"] == "not_ready"
+    assert body["database"] == "unreachable"
+
+
+def test_health_stays_ok_when_readiness_fails(client, monkeypatch):
+    """The liveness probe must return 200 even when the database is down."""
+    from sqlalchemy.exc import OperationalError
+    from app import main as main_module
+
+    class FakeSession:
+        def execute(self, *args, **kwargs):
+            raise OperationalError("connection failed", None, None)
+
+        def close(self):
+            pass
+
+    def _fake_session_local():
+        return FakeSession()
+
+    monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
+    ready_res = client.get("/health/ready")
+    assert ready_res.status_code == 503
+
+    health_res = client.get("/health")
+    assert health_res.status_code == 200
+    assert health_res.json() == {"status": "ok"}

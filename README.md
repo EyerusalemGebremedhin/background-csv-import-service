@@ -221,7 +221,8 @@ All private endpoints require `Authorization: Bearer <access_token>`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/health` | Liveness probe |
+| `GET` | `/health` | Liveness probe (no DB check) |
+| `GET` | `/health/ready` | Database readiness probe (`SELECT 1`) |
 
 Error responses: `401` unauthenticated, `404` missing or other-owned resource (no existence leak), `409` conflict (idempotency mismatch or retry ineligible), `413` file too large, `422` validation error.
 
@@ -356,9 +357,21 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 - **Authentication:** None
 - **Success:** `200` — `{"status": "ok"}`
+- **Type:** process liveness probe (does NOT check database connectivity)
 - **curl:**
 ```bash
 curl http://127.0.0.1:8000/health
+```
+
+#### GET /health/ready
+
+- **Authentication:** None
+- **Success:** `200` — `{"status": "ready", "database": "connected"}`
+- **Unavailable:** `503` — `{"status": "not_ready", "database": "unreachable"}` (DB not reachable)
+- **Type:** database readiness probe (executes `SELECT 1`)
+- **curl:**
+```bash
+curl http://127.0.0.1:8000/health/ready
 ```
 
 ## CSV import workflow
