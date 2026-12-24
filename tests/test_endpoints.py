@@ -489,3 +489,35 @@ def test_errors_pagination(client):
         f"/api/v1/imports/{job_id}/errors", headers=_auth(token),
         params={"limit": 0},
     ).status_code == 422
+
+
+# --- Health check -------------------------------------------------------------
+
+def test_health_returns_ok_with_database(client):
+    res = client.get("/health")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "connected"
+
+
+def test_health_returns_503_when_database_unreachable(client, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    from app import main as main_module
+
+    class FakeSession:
+        def execute(self, *args, **kwargs):
+            raise SQLAlchemyError("connection failed")
+
+        def close(self):
+            pass
+
+    def _fake_session_local():
+        return FakeSession()
+
+    monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
+    res = client.get("/health")
+    assert res.status_code == 503
+    body = res.json()
+    assert body["status"] == "degraded"
+    assert body["database"] == "unreachable"

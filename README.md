@@ -355,7 +355,8 @@ curl -H "Authorization: Bearer $TOKEN" \
 #### GET /health
 
 - **Authentication:** None
-- **Success:** `200` — `{"status": "ok"}`
+- **Success:** `200` — `{"status": "ok", "database": "connected"}`
+- **Unavailable:** `503` — `{"status": "degraded", "database": "unreachable"}` (DB not reachable)
 - **curl:**
 ```bash
 curl http://127.0.0.1:8000/health

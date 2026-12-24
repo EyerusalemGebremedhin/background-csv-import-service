@@ -1,7 +1,10 @@
 """FastAPI application entrypoint for the background CSV import service."""
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Response, status
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.database import SessionLocal
 from app.routers import auth, customers, imports
 
 app = FastAPI(
@@ -15,9 +18,21 @@ app = FastAPI(
 
 
 @app.get("/health", tags=["health"])
-def health():
-    """Liveness/readiness probe."""
-    return {"status": "ok"}
+def health(response: Response):
+    """Liveness/readiness probe.
+
+    Verifies that the application can reach the database. Returns 200 when
+    the database is reachable, 503 when it is not.
+    """
+    db = SessionLocal()
+    try:
+        db.execute(text("SELECT 1"))
+        return {"status": "ok", "database": "connected"}
+    except SQLAlchemyError:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "degraded", "database": "unreachable"}
+    finally:
+        db.close()
 
 
 app.include_router(auth.router, prefix="/api/v1")
