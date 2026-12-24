@@ -4,7 +4,7 @@ A `.env` file is loaded automatically by python-dotenv when present.
 Never store real credentials in version control; see `.env.example`.
 """
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     WORKER_BATCH_SIZE: int = 100
     WORKER_LEASE_SECONDS: int = 30
     WORKER_RETRY_BASE_SECONDS: int = 2
+    AUTH_RATE_LIMIT_MAX_REQUESTS: int = Field(default=5, ge=1)
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    RATE_LIMIT_TRUSTED_PROXIES: str = ""
+    RATE_LIMIT_MAX_KEYS: int = Field(default=10000, ge=1)
 
     @field_validator("DATABASE_URL")
     @classmethod

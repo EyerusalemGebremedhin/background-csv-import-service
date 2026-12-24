@@ -4,6 +4,13 @@ Covers registration, login, the current-user endpoint, and all failure
 modes required for Phase 3.
 """
 
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
+import pytest
+
 from jose import jwt
 
 from app.core.config import settings
@@ -196,6 +203,157 @@ def test_login_inactive_user(client):
     finally:
         db.close()
     assert _login(client).status_code == 401
+
+
+# --- Rate limiting -----------------------------------------------------------
+
+
+def test_register_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 3)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    for i in range(3):
+        assert _register(client, email=f"user{i}@example.com").status_code == 201
+    res = _register(client, email="too-many@example.com")
+    assert res.status_code == 429
+    assert "Retry-After" in res.headers
+
+
+def test_login_rate_limited(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 3)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    assert _register(client).status_code == 201
+    for _ in range(3):
+        assert _login(client).status_code == 200
+    res = _login(client)
+    assert res.status_code == 429
+    assert "Retry-After" in res.headers
+
+
+def test_rate_limit_recovers_after_window(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 1.0)
+    assert _register(client).status_code == 201
+    assert _login(client).status_code == 200
+    # Exhaust the limit for login.
+    assert _login(client).status_code == 200
+    assert _login(client).status_code == 429
+    # Wait out the window; the next request should succeed again.
+    time.sleep(1.1)
+    assert _login(client).status_code == 200
+
+
+def test_rate_limit_separate_endpoints(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 2)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    assert _register(client, email="rl1@example.com", password=VALID_PASSWORD).status_code == 201
+    assert _register(client, email="rl2@example.com", password=VALID_PASSWORD).status_code == 201
+    assert _register(client, email="rl3@example.com").status_code == 429
+    # Login has its own counter and is not blocked by the registration limit.
+    assert _login(client, email="rl1@example.com", password=VALID_PASSWORD).status_code == 200
+
+
+def test_concurrent_rate_limit_enforced(client, monkeypatch):
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_MAX_REQUESTS", 3)
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_WINDOW_SECONDS", 60.0)
+    assert _register(client).status_code == 201
+
+    from app.main import app
+    from fastapi.testclient import TestClient
+
+    barrier = threading.Barrier(20)
+    results: dict[int, int] = {}
+
+    def fire():
+        barrier.wait()
+        with TestClient(app) as c:
+            res = c.post(
+                "/api/v1/auth/login",
+                json={"email": VALID_EMAIL, "password": VALID_PASSWORD},
+            )
+        results[res.status_code] = results.get(res.status_code, 0) + 1
+
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        futures = [pool.submit(fire) for _ in range(20)]
+        for future in futures:
+            future.result()
+
+    assert results.get(200, 0) == 3
+    assert results.get(429, 0) == 17
+
+
+def test_expired_buckets_are_removed(monkeypatch):
+    import app.core.rate_limit as rl
+
+    now = [1000.0]
+    monkeypatch.setattr(rl, "_now", lambda: now[0])
+
+    limiter = rl.SlidingWindowLimiter(max_keys=100)
+    limiter.check("login", "1.2.3.4")
+    limiter.check("login", "5.6.7.8")
+    assert len(limiter._hits) == 2
+
+    now[0] += 61
+    limiter.prune_expired()
+    assert len(limiter._hits) == 0
+
+
+def test_max_keys_bounds_memory(monkeypatch):
+    import app.core.rate_limit as rl
+
+    now = [1000.0]
+    monkeypatch.setattr(rl, "_now", lambda: now[0])
+
+    limiter = rl.SlidingWindowLimiter(max_keys=3)
+    for i in range(5):
+        limiter.check("login", f"10.0.0.{i}")
+    assert len(limiter._hits) <= 3
+
+
+def test_trusted_proxy_uses_first_untrusted_forwarded_hop(monkeypatch):
+    import app.core.rate_limit as rl
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_TRUSTED_PROXIES", "10.0.0.1")
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="10.0.0.1"),
+        headers={"x-forwarded-for": "203.0.113.5, 10.0.0.1"},
+    )
+    assert rl._client_identifier(req) == "203.0.113.5"
+
+
+def test_untrusted_proxy_ignores_forwarded_header(monkeypatch):
+    import app.core.rate_limit as rl
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_TRUSTED_PROXIES", "")
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="10.0.0.1"),
+        headers={"x-forwarded-for": "203.0.113.5"},
+    )
+    assert rl._client_identifier(req) == "10.0.0.1"
+
+
+def test_rate_limit_config_rejects_invalid_values():
+    from pydantic import ValidationError
+
+    from app.core.config import Settings
+
+    base = dict(
+        DATABASE_URL="postgresql+psycopg2://x@127.0.0.1:5433/csv_import_service_test",
+        SECRET_KEY="k",
+    )
+    with pytest.raises(ValidationError):
+        Settings(**base, AUTH_RATE_LIMIT_MAX_REQUESTS=0)
+    with pytest.raises(ValidationError):
+        Settings(**base, AUTH_RATE_LIMIT_WINDOW_SECONDS=0)
+    with pytest.raises(ValidationError):
+        Settings(**base, AUTH_RATE_LIMIT_WINDOW_SECONDS=float("nan"))
+    with pytest.raises(ValidationError):
+        Settings(**base, RATE_LIMIT_MAX_KEYS=0)
+
+
+def test_global_limiter_uses_rate_limit_max_keys():
+    import app.core.rate_limit as rl
+
+    assert rl.limiter._max_keys == settings.RATE_LIMIT_MAX_KEYS
 
 
 __all__ = [

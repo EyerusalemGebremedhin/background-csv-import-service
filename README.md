@@ -105,6 +105,10 @@ Copy `.env.example` to `.env`. `.env` is gitignored and must not contain committ
 | `WORKER_BATCH_SIZE` | No | `100` | Environment / `.env` | CSV rows processed per worker batch/commit |
 | `WORKER_LEASE_SECONDS` | No | `30` | Environment / `.env` | Seconds a worker's job lease lives before expiry |
 | `WORKER_RETRY_BASE_SECONDS` | No | `2` | Environment / `.env` | Base seconds for exponential retry backoff |
+| `AUTH_RATE_LIMIT_MAX_REQUESTS` | No | `5` | Environment / `.env` | Max auth requests (register/login) per IP per window |
+| `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Environment / `.env` | Sliding-window length in seconds for auth rate limiting |
+| `RATE_LIMIT_TRUSTED_PROXIES` | No | `""` | Environment / `.env` | Comma-separated trusted proxy IPs; only then is X-Forwarded-For used |
+| `RATE_LIMIT_MAX_KEYS` | No | `10000` | Environment / `.env` | Cap on distinct rate-limit keys kept in memory |
 
 `SECRET_KEY` has no default and must be provided via the environment. The service will not start without `DATABASE_URL` and `SECRET_KEY`.
 
@@ -224,7 +228,7 @@ All private endpoints require `Authorization: Bearer <access_token>`.
 | `GET` | `/health` | Liveness probe (no DB check) |
 | `GET` | `/health/ready` | Database readiness probe (`SELECT 1`) |
 
-Error responses: `401` unauthenticated, `404` missing or other-owned resource (no existence leak), `409` conflict (idempotency mismatch or retry ineligible), `413` file too large, `422` validation error.
+Error responses: `401` unauthenticated, `404` missing or other-owned resource (no existence leak), `409` conflict (idempotency mismatch or retry ineligible), `413` file too large, `422` validation error, `429` too many requests (auth rate limit).
 
 ### Detailed endpoint reference
 
@@ -233,7 +237,7 @@ Error responses: `401` unauthenticated, `404` missing or other-owned resource (n
 - **Authentication:** None
 - **Request body:** `{"email": "user@example.com", "password": "SecurePass123"}`
 - **Success:** `201` — `{"id": 1, "email": "user@example.com", "is_active": true, "created_at": "..."}`
-- **Errors:** `409` (email already registered), `422` (invalid email or weak password)
+- **Errors:** `409` (email already registered), `422` (invalid email or weak password), `429` (rate limited; `Retry-After` header gives seconds)
 - **curl:**
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/auth/register \
@@ -246,7 +250,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/auth/register \
 - **Authentication:** None
 - **Request body:** `{"email": "user@example.com", "password": "SecurePass123"}`
 - **Success:** `200` — `{"access_token": "eyJ...", "token_type": "bearer"}`
-- **Errors:** `401` (incorrect email or password)
+- **Errors:** `401` (incorrect email or password), `429` (rate limited; `Retry-After` header gives seconds)
 - **curl:**
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/auth/login \
