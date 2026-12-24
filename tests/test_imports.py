@@ -180,7 +180,9 @@ def test_upload_missing_idempotency_key(client):
         headers={"Authorization": f"Bearer {token}"},
         files={"file": ("c.csv", VALID_CSV, "text/csv")},
     )
-    assert res.status_code == 422
+    assert res.status_code == 202
+    body = res.json()
+    assert body["idempotency_key"].startswith("sha256:")
 
 
 # --- Idempotency ---------------------------------------------------------------
@@ -223,6 +225,70 @@ def test_same_key_different_file_conflict(client):
     assert _upload(client, token, VALID_CSV, key="k-diff").status_code == 202
     other = VALID_CSV + b"3,Carol,carol@example.com\n"
     assert _upload(client, token, other, key="k-diff").status_code == 409
+
+
+# --- Idempotency without the header (content-derived key) ----------------------
+
+
+def test_same_file_without_header_returns_same_job(client):
+    email = "nohdr-repeat@example.com"
+    _register(client, email)
+    token = _token(client, email)
+
+    r1 = client.post(
+        "/api/v1/imports",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("c.csv", VALID_CSV, "text/csv")},
+    )
+    assert r1.status_code == 202
+    assert r1.json()["reused"] is False
+    assert r1.json()["idempotency_key"].startswith("sha256:")
+
+    r2 = client.post(
+        "/api/v1/imports",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("c.csv", VALID_CSV, "text/csv")},
+    )
+    assert r2.status_code == 202
+    assert r2.json()["reused"] is True
+    assert r2.json()["id"] == r1.json()["id"]
+    assert _count_jobs() == 1
+
+
+def test_different_files_without_header_create_different_jobs(client):
+    email = "nohdr-diff@example.com"
+    _register(client, email)
+    token = _token(client, email)
+
+    r1 = client.post(
+        "/api/v1/imports",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("c.csv", VALID_CSV, "text/csv")},
+    )
+    assert r1.status_code == 202
+    other = VALID_CSV + b"3,Carol,carol@example.com\n"
+    r2 = client.post(
+        "/api/v1/imports",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("c.csv", other, "text/csv")},
+    )
+    assert r2.status_code == 202
+    assert r2.json()["id"] != r1.json()["id"]
+    assert _count_jobs() == 2
+
+
+def test_header_still_works_without_conflict(client):
+    email = "hdr-ok@example.com"
+    _register(client, email)
+    token = _token(client, email)
+
+    r1 = _upload(client, token, VALID_CSV, key="k-hdr")
+    assert r1.status_code == 202 and r1.json()["reused"] is False
+    assert r1.json()["idempotency_key"] == "k-hdr"
+    r2 = _upload(client, token, VALID_CSV, key="k-hdr")
+    assert r2.status_code == 202 and r2.json()["reused"] is True
+    assert r2.json()["id"] == r1.json()["id"]
+    assert _count_jobs() == 1
 
 
 # --- Concurrent duplicates ----------------------------------------------------

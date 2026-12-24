@@ -9,7 +9,7 @@ comes from the verified token -- never from a client-supplied owner_id.
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError
 from sqlalchemy.orm import Session
 
@@ -17,8 +17,7 @@ from app.core.security import decode_access_token
 from app.database import get_db
 from app.models.user import User
 
-# tokenUrl points Swagger UI's Authorize dialog at the real login route.
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+bearer_scheme = HTTPBearer(auto_error=False)
 
 DbSession = Annotated[Session, Depends(get_db)]
 
@@ -33,7 +32,7 @@ def _unauthorized() -> HTTPException:
 
 
 def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     db: DbSession,
 ) -> User:
     """Return the user authenticated by a valid Bearer JWT.
@@ -41,8 +40,11 @@ def get_current_user(
     Raises 401 when the token is missing, malformed, has an invalid
     signature, is expired, or refers to a nonexistent/inactive user.
     """
+    if credentials is None:
+        raise _unauthorized()
+
     try:
-        payload = decode_access_token(token)
+        payload = decode_access_token(credentials.credentials)
     except JWTError:
         raise _unauthorized()
 

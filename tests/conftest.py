@@ -8,7 +8,7 @@ isolated and order-independent.
 import os
 
 os.environ["DATABASE_URL"] = (
-    "postgresql+psycopg2://ticketadmin@127.0.0.1:5432/csv_import_service_test"
+    "postgresql+psycopg2://ticketadmin@127.0.0.1:5433/csv_import_service_test"
 )
 os.environ["SECRET_KEY"] = "test-secret-key-not-for-production"
 os.environ["APP_ENV"] = "test"

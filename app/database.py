@@ -10,9 +10,6 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 
 from app.core.config import settings
 
-# Synchronous engine using psycopg2. PostgreSQL transactions and row-level
-# locking (SELECT ... FOR UPDATE SKIP LOCKED) are used for safe concurrent
-# job claiming by multiple workers.
 engine = create_engine(
     settings.DATABASE_URL,
     pool_pre_ping=True,

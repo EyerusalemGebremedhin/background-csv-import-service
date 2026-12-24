@@ -95,19 +95,8 @@ def create_import(
     current_user: CurrentUser,
     db: DbSession,
     file: UploadFile = File(...),
-    idempotency_key: str = Header(..., alias="Idempotency-Key"),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
-    key = (idempotency_key or "").strip()
-    if not key:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Idempotency-Key header is required",
-        )
-    if len(key) > 255:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Idempotency-Key must be at most 255 characters",
-        )
     if not file.filename:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -124,6 +113,23 @@ def create_import(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         )
+
+    if idempotency_key is None:
+        # No header supplied: derive an idempotency key from the file content so
+        # a retry with the same file returns the same job (no random UUID).
+        key = "sha256:" + parsed.sha256
+    else:
+        key = idempotency_key.strip()
+        if not key:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Idempotency-Key header is required",
+            )
+        if len(key) > 255:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Idempotency-Key must be at most 255 characters",
+            )
 
     try:
         job, reused = imports_service.create_import_job(

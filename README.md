@@ -480,19 +480,20 @@ curl -X POST http://127.0.0.1:8000/api/v1/imports \
 
 ## Idempotency
 
-Uploads are idempotent: the same user sending the same `Idempotency-Key` with the
-same file content receives the original job (`reused: true`) and no new job is
-created. The same key with different file content returns `409 Conflict`.
+Uploads are idempotent. If the client sends an `Idempotency-Key`, the same key
+with the same file content returns the original job (`reused: true`) and no new
+job is created; the same key with different file content returns `409 Conflict`.
+If the header is omitted, the service derives the idempotency key from the file's
+SHA-256 (`sha256:<content_sha256>`), so re-uploading the same file from the same
+user returns the original job as well.
 
 Correctness under concurrent duplicate uploads comes from the database constraint
 `UNIQUE(owner_id, idempotency_key)`, not a lookup alone: if two requests insert
 simultaneously, the loser gets an integrity error, rolls back, re-reads the existing
-job, and returns it (same SHA-256) or `409` (different file).
+job, and returns it (same SHA-256) or `409` (different file, when a key was supplied).
 
-Row-level processing is also idempotent: customers are upserted on
-`(owner_id, external_id)` and import rows on `(job_id, row_number)`, and job
-counters are recomputed from stored rows. Reprocessing a job never duplicates
-customers or row results.
+Trade-off: with content-derived keys, intentionally re-uploading a byte-identical
+file is treated as a duplicate of the original job.
 
 ## Job status and progress
 
