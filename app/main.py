@@ -18,21 +18,36 @@ app = FastAPI(
 
 
 @app.get("/health", tags=["health"])
-def health(response: Response):
-    """Liveness/readiness probe.
+def health():
+    """Process liveness probe.
 
-    Verifies that the application can reach the database. Returns 200 when
-    the database is reachable, 503 when it is not.
+    Returns 200 when the application can serve requests. This does not
+    check database connectivity so database outages do not restart an
+    otherwise healthy process.
     """
-    db = SessionLocal()
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["health"])
+def readiness(response: Response):
+    """Database readiness probe.
+
+    Executes a genuine `SELECT 1` against PostgreSQL. Returns 200 when the
+    database is reachable, 503 when it is not. Session construction and
+    query execution are both guarded so a degraded or misconfigured
+    session factory produces 503 rather than an unhandled 500.
+    """
+    db = None
     try:
+        db = SessionLocal()
         db.execute(text("SELECT 1"))
-        return {"status": "ok", "database": "connected"}
+        return {"status": "ready", "database": "connected"}
     except SQLAlchemyError:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-        return {"status": "degraded", "database": "unreachable"}
+        return {"status": "not_ready", "database": "unreachable"}
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
 
 app.include_router(auth.router, prefix="/api/v1")

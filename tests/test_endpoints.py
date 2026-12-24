@@ -491,17 +491,25 @@ def test_errors_pagination(client):
     ).status_code == 422
 
 
-# --- Health check -------------------------------------------------------------
+# --- Health / readiness -------------------------------------------------------
 
-def test_health_returns_ok_with_database(client):
+
+def test_health_returns_ok(client):
+    """Liveness probe: returns 200 without checking the database."""
     res = client.get("/health")
     assert res.status_code == 200
+    assert res.json() == {"status": "ok"}
+
+
+def test_readiness_returns_ready_with_database(client):
+    res = client.get("/health/ready")
+    assert res.status_code == 200
     body = res.json()
-    assert body["status"] == "ok"
+    assert body["status"] == "ready"
     assert body["database"] == "connected"
 
 
-def test_health_returns_503_when_database_unreachable(client, monkeypatch):
+def test_readiness_returns_503_when_database_unreachable(client, monkeypatch):
     from sqlalchemy.exc import SQLAlchemyError
     from app import main as main_module
 
@@ -516,8 +524,23 @@ def test_health_returns_503_when_database_unreachable(client, monkeypatch):
         return FakeSession()
 
     monkeypatch.setattr(main_module, "SessionLocal", _fake_session_local)
-    res = client.get("/health")
+    res = client.get("/health/ready")
     assert res.status_code == 503
     body = res.json()
-    assert body["status"] == "degraded"
+    assert body["status"] == "not_ready"
+    assert body["database"] == "unreachable"
+
+
+def test_readiness_returns_503_when_session_construction_fails(client, monkeypatch):
+    from sqlalchemy.exc import SQLAlchemyError
+    from app import main as main_module
+
+    def _raise(*args, **kwargs):
+        raise SQLAlchemyError("session factory failed")
+
+    monkeypatch.setattr(main_module, "SessionLocal", _raise)
+    res = client.get("/health/ready")
+    assert res.status_code == 503
+    body = res.json()
+    assert body["status"] == "not_ready"
     assert body["database"] == "unreachable"
