@@ -107,6 +107,8 @@ Copy `.env.example` to `.env`. `.env` is gitignored and must not contain committ
 | `WORKER_RETRY_BASE_SECONDS` | No | `2` | Environment / `.env` | Base seconds for exponential retry backoff |
 | `AUTH_RATE_LIMIT_MAX_REQUESTS` | No | `5` | Environment / `.env` | Max auth requests (register/login) per IP per window |
 | `AUTH_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Environment / `.env` | Sliding-window length in seconds for auth rate limiting |
+| `RATE_LIMIT_TRUSTED_PROXIES` | No | `""` | Environment / `.env` | Comma-separated trusted proxy IPs; only then is X-Forwarded-For used |
+| `RATE_LIMIT_MAX_KEYS` | No | `10000` | Environment / `.env` | Cap on distinct rate-limit keys kept in memory |
 
 `SECRET_KEY` has no default and must be provided via the environment. The service will not start without `DATABASE_URL` and `SECRET_KEY`.
 
